@@ -1,4 +1,24 @@
 import '../../favorites/favorites_store.dart';
+import '../../utils/media_url.dart';
+
+/// Foto de um imóvel (como a API devolve em "fotos").
+class PropertyPhoto {
+  const PropertyPhoto({
+    required this.id,
+    required this.url,
+    required this.isCover,
+  });
+
+  final int id;
+  final String url;
+  final bool isCover;
+
+  factory PropertyPhoto.fromJson(Map<String, dynamic> json) => PropertyPhoto(
+    id: (json['id'] as num).toInt(),
+    url: resolveMediaUrl(json['url'] as String?) ?? '',
+    isCover: json['is_cover'] == true,
+  );
+}
 
 class Property {
   final int id;
@@ -24,11 +44,19 @@ class Property {
   /// 'diaria' ou 'mensal' (apenas para aluguel).
   final String? periodoLocacao;
 
+  /// 'available', 'rented' ou 'unavailable'.
+  final String? status;
+
   final String? locadorNome;
   final String? locadorTelefone;
 
+  final String? bairro;
+  final String? cidade;
+
   final double? latitude;
   final double? longitude;
+
+  final List<PropertyPhoto> fotos;
 
   Property({
     required this.id,
@@ -48,10 +76,14 @@ class Property {
     bool favorito = false,
     this.finalidade,
     this.periodoLocacao,
+    this.status,
     this.locadorNome,
     this.locadorTelefone,
+    this.bairro,
+    this.cidade,
     this.latitude,
     this.longitude,
+    this.fotos = const [],
   }) {
     if (favorito) this.favorito = true;
   }
@@ -64,6 +96,14 @@ class Property {
     final proprietario = proprietarioRaw is Map<String, dynamic>
         ? proprietarioRaw
         : null;
+
+    final fotosRaw = json['fotos'];
+    final fotos = fotosRaw is List
+        ? fotosRaw
+              .whereType<Map<String, dynamic>>()
+              .map(PropertyPhoto.fromJson)
+              .toList()
+        : <PropertyPhoto>[];
 
     return Property(
       id: (json['id'] as num).toInt(),
@@ -84,7 +124,7 @@ class Property {
       unidadePreco:
           json['unidade_preco'] as String? ??
           (json['periodo_locacao'] == 'diaria' ? 'dia' : 'mes'),
-      imagem: json['imagem'] as String?,
+      imagem: resolveMediaUrl(json['imagem'] as String?),
       preco: double.tryParse(json['preco']?.toString() ?? '') ?? 0,
       nota: json['avaliacao'] == null
           ? null
@@ -98,11 +138,15 @@ class Property {
           : double.tryParse(json['area'].toString()),
       finalidade: json['finalidade'] as String?,
       periodoLocacao: json['periodo_locacao'] as String?,
+      status: json['status'] as String?,
       locadorNome: proprietario?['name'] as String?,
       locadorTelefone: (proprietario?['phone'] ?? proprietario?['telefone'])
           ?.toString(),
+      bairro: json['bairro'] as String?,
+      cidade: json['cidade'] as String?,
       latitude: double.tryParse(json['latitude']?.toString() ?? ''),
       longitude: double.tryParse(json['longitude']?.toString() ?? ''),
+      fotos: fotos,
     );
   }
 
@@ -126,6 +170,7 @@ class Property {
 
   /// O imóvel pode receber solicitação de reserva?
   bool get aceitaReserva =>
+      (status == null || status == 'available') &&
       finalidade == 'aluguel' &&
       (periodoLocacao == 'diaria' || periodoLocacao == 'mensal') &&
       preco > 0;

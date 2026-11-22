@@ -28,7 +28,11 @@ class PropertyCard extends StatelessWidget {
     width: double.infinity,
     color: const Color(0xFFE5DAD3),
     child: const Center(
-      child: Icon(Icons.home_work_outlined, size: 35, color: Color(0xFFA83232)),
+      child: Icon(
+        Icons.home_work_outlined,
+        size: 35,
+        color: Color(0xFF963333),
+      ),
     ),
   );
 
@@ -59,8 +63,7 @@ class PropertyCard extends StatelessWidget {
             children: [
               property.imagem == null || property.imagem!.isEmpty
                   ? _placeholder()
-                  : Image.network(
-                      property.imagem!,
+                  : Image.network(property.imagem!, webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
                       height: imageHeight,
                       width: double.infinity,
                       fit: BoxFit.cover,
@@ -104,10 +107,7 @@ class PropertyCard extends StatelessWidget {
                 child: IconButton(
                   visualDensity: VisualDensity.compact,
                   padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: 30,
-                    minHeight: 30,
-                  ),
+                  constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
                   onPressed: onFavoritoPressed,
                   icon: Icon(
                     property.favorito ? Icons.favorite : Icons.favorite_border,
@@ -143,7 +143,7 @@ class PropertyCard extends StatelessWidget {
                 Text.rich(
                   TextSpan(
                     style: const TextStyle(
-                      color: Color(0xFFA83232),
+                      color: Color(0xFF963333),
                       fontSize: 14,
                     ),
                     children: [
@@ -171,7 +171,7 @@ class PropertyCard extends StatelessWidget {
                   child: ElevatedButton(
                     onPressed: onReservarPressed,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFFA83232),
+                      backgroundColor: const Color(0xFF963333),
                       foregroundColor: Colors.white,
                       padding: EdgeInsets.zero,
                       elevation: 0,

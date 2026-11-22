@@ -1,24 +1,37 @@
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
-import 'components/document_upload_field.dart';
-import 'components/form_section.dart';
-import 'components/labeled_form_field.dart';
-import 'models/become_host_form.dart';
+import '../responsive_content.dart';
+import '../services/auth_service.dart';
+import '../services/landlord_service.dart';
+import '../shared/flow_header.dart';
 import '../utils/input_formatters.dart';
+import '../utils/form_scroll.dart';
+import 'components/form_section.dart';
+import 'components/host_document_field.dart';
+import 'components/labeled_form_field.dart';
 
+/// Cadastro para virar locador.
+///
+/// As fotos do documento são exigidas para enviar o cadastro, mas, neste MVP,
+/// não são enviadas ao servidor (não há análise de administrador).
 class BecomeHostPage extends StatefulWidget {
-  const BecomeHostPage({super.key, this.onSubmit});
+  const BecomeHostPage({super.key, required this.user, required this.onSubmit});
 
-  final ValueChanged<BecomeHostForm>? onSubmit;
+  final AuthUser user;
+
+  /// Envia o cadastro. Deve lançar [LandlordApiException] em caso de erro.
+  final Future<void> Function(HostRegistration form) onSubmit;
 
   @override
   State<BecomeHostPage> createState() => _BecomeHostPageState();
 }
 
 class _BecomeHostPageState extends State<BecomeHostPage> {
-  static const _backgroundColor = Color(0xFFF9FAFB);
+  static const _maxDocumentBytes = 10 * 1024 * 1024;
 
   final _formKey = GlobalKey<FormState>();
+  final _docsKey = GlobalKey();
   late final TextEditingController _nameController;
   late final TextEditingController _cpfController;
   late final TextEditingController _birthDateController;
@@ -28,15 +41,27 @@ class _BecomeHostPageState extends State<BecomeHostPage> {
   late final TextEditingController _commercialPhoneController;
 
   HostDocumentType _documentType = HostDocumentType.rg;
+  PickedPhoto? _front;
+  PickedPhoto? _back;
+  bool _documentError = false;
+  bool _sending = false;
 
   @override
   void initState() {
     super.initState();
-    _nameController = TextEditingController();
+    final user = widget.user;
+    final nationalPhone = (user.phone ?? '')
+        .replaceAll(RegExp(r'\D'), '')
+        .replaceFirst(RegExp(r'^55(?=\d{10,11}$)'), '');
+
+    _nameController = TextEditingController(text: user.name);
     _cpfController = TextEditingController();
     _birthDateController = TextEditingController();
-    _emailController = TextEditingController();
-    _primaryPhoneController = TextEditingController();
+    // O e-mail vem da conta e não pode ser alterado aqui.
+    _emailController = TextEditingController(text: user.email);
+    _primaryPhoneController = TextEditingController(
+      text: formatBrazilianPhoneDigits(nationalPhone),
+    );
     _secondaryPhoneController = TextEditingController();
     _commercialPhoneController = TextEditingController();
   }
@@ -53,85 +78,164 @@ class _BecomeHostPageState extends State<BecomeHostPage> {
     super.dispose();
   }
 
-  String? _requiredField(String? value) =>
+  void _message(String text) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  String? _required(String? value) =>
       value == null || value.trim().isEmpty ? 'Campo obrigatório' : null;
 
-  String? _validateBirthDate(String? value) {
-    final requiredError = _requiredField(value);
-    if (requiredError != null) return requiredError;
+  String? _validateCpf(String? value) {
+    final digits = (value ?? '').replaceAll(RegExp(r'\D'), '');
+    if (digits.length != 11) return 'Informe um CPF com 11 dígitos';
+    if (RegExp(r'^(\d)\1{10}$').hasMatch(digits)) return 'Informe um CPF válido';
 
-    final parts = value!.split('/');
+    int digitAt(int end) {
+      var sum = 0;
+      for (var i = 0; i < end; i++) {
+        sum += int.parse(digits[i]) * (end + 1 - i);
+      }
+      final rest = sum % 11;
+      return rest < 2 ? 0 : 11 - rest;
+    }
+
+    if (digitAt(9) != int.parse(digits[9]) ||
+        digitAt(10) != int.parse(digits[10])) {
+      return 'Informe um CPF válido';
+    }
+    return null;
+  }
+
+  String? _validatePhone(String? value) {
+    final digits = (value ?? '').replaceAll(RegExp(r'\D'), '');
+    return digits.length == 10 || digits.length == 11
+        ? null
+        : 'Informe um telefone válido com DDD';
+  }
+
+  String? _validateOptionalPhone(String? value) {
+    final digits = (value ?? '').replaceAll(RegExp(r'\D'), '');
+    if (digits.isEmpty) return null;
+    return _validatePhone(value);
+  }
+
+  DateTime? _parseBirthDate(String text) {
+    final parts = text.split('/');
     if (parts.length != 3 ||
         parts[0].length != 2 ||
         parts[1].length != 2 ||
         parts[2].length != 4) {
-      return 'Informe uma data válida';
+      return null;
     }
-
     final day = int.tryParse(parts[0]);
     final month = int.tryParse(parts[1]);
     final year = int.tryParse(parts[2]);
-    if (day == null || month == null || year == null) {
-      return 'Informe uma data válida';
-    }
+    if (day == null || month == null || year == null) return null;
 
     final date = DateTime(year, month, day);
-    if (date.year != year ||
-        date.month != month ||
-        date.day != day ||
-        date.isAfter(DateTime.now())) {
+    if (date.year != year || date.month != month || date.day != day) return null;
+    return date;
+  }
+
+  String? _validateBirthDate(String? value) {
+    final requiredError = _required(value);
+    if (requiredError != null) return requiredError;
+
+    final date = _parseBirthDate(value!);
+    if (date == null || date.isAfter(DateTime.now())) {
       return 'Informe uma data válida';
     }
-
     return null;
   }
 
   Future<void> _selectBirthDate() async {
     final now = DateTime.now();
-    final selectedDate = await showDatePicker(
+    final selected = await showDatePicker(
       context: context,
       initialDate: DateTime(now.year - 18, now.month, now.day),
       firstDate: DateTime(1900),
       lastDate: now,
-      builder: (context, child) => Theme(
-        data: Theme.of(context).copyWith(
-          colorScheme: Theme.of(context).colorScheme
-              .copyWith(primary: Theme.of(context).colorScheme.primary),
-        ),
-        child: child!,
-      ),
     );
-    if (selectedDate == null || !mounted) return;
+    if (selected == null || !mounted) return;
 
     setState(() {
       _birthDateController.text =
-          '${selectedDate.day.toString().padLeft(2, '0')}/'
-          '${selectedDate.month.toString().padLeft(2, '0')}/'
-          '${selectedDate.year}';
+          '${selected.day.toString().padLeft(2, '0')}/'
+          '${selected.month.toString().padLeft(2, '0')}/'
+          '${selected.year}';
     });
   }
 
-  void _showUploadUnavailable() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('A seleção de documentos ainda não está disponível.'),
-      ),
-    );
+  Future<PickedPhoto?> _pickDocument() async {
+    try {
+      final file = await openFile(
+        acceptedTypeGroups: const [
+          XTypeGroup(label: 'Imagens', extensions: ['jpg', 'jpeg', 'png']),
+        ],
+      );
+      if (file == null) return null;
+
+      final bytes = await file.readAsBytes();
+      if (bytes.lengthInBytes > _maxDocumentBytes) {
+        if (mounted) _message('Escolha uma imagem de até 10 MB.');
+        return null;
+      }
+      return PickedPhoto(name: file.name, bytes: bytes);
+    } catch (_) {
+      if (mounted) _message('Não foi possível abrir a imagem selecionada.');
+      return null;
+    }
   }
 
-  void _submit() {
-    if (!_formKey.currentState!.validate()) return;
+  Future<void> _pickFront() async {
+    final photo = await _pickDocument();
+    if (photo != null && mounted) setState(() => _front = photo);
+  }
 
-    final birthDateParts = _birthDateController.text.split('/');
-    final birthDate = DateTime(
-      int.parse(birthDateParts[2]),
-      int.parse(birthDateParts[1]),
-      int.parse(birthDateParts[0]),
-    );
-    final form = BecomeHostForm(
+  Future<void> _pickBack() async {
+    final photo = await _pickDocument();
+    if (photo != null && mounted) setState(() => _back = photo);
+  }
+
+  Future<void> _submit() async {
+    if (_sending) return;
+
+    final formOk = _formKey.currentState!.validate();
+    final documentsOk = _front != null && _back != null;
+    setState(() => _documentError = !documentsOk);
+
+    if (!formOk || !documentsOk) {
+      final personalInvalid =
+          _required(_nameController.text) != null ||
+          _validateCpf(_cpfController.text) != null ||
+          _validateBirthDate(_birthDateController.text) != null;
+
+      // Leva a pessoa até o que precisa corrigir, no centro da tela.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (personalInvalid || documentsOk) {
+          scrollToFirstFormError(_formKey);
+        } else if (_docsKey.currentContext != null) {
+          Scrollable.ensureVisible(
+            _docsKey.currentContext!,
+            alignment: 0.1,
+            duration: const Duration(milliseconds: 350),
+            curve: Curves.easeOut,
+          );
+        }
+      });
+
+      _message(
+        !documentsOk
+            ? 'Envie a foto da frente e do verso do documento.'
+            : 'Corrija os campos destacados em vermelho.',
+      );
+      return;
+    }
+
+    final form = HostRegistration(
       fullName: _nameController.text.trim(),
-      cpf: _cpfController.text.trim(),
-      birthDate: birthDate,
+      cpf: _cpfController.text.replaceAll(RegExp(r'\D'), ''),
+      birthDate: _parseBirthDate(_birthDateController.text)!,
       documentType: _documentType,
       email: _emailController.text.trim(),
       primaryPhone: _primaryPhoneController.text.trim(),
@@ -139,44 +243,46 @@ class _BecomeHostPageState extends State<BecomeHostPage> {
       commercialPhone: _commercialPhoneController.text.trim(),
     );
 
-    if (widget.onSubmit == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('O cadastro de locador ainda não está integrado.'),
-        ),
-      );
-      return;
+    setState(() => _sending = true);
+    try {
+      await widget.onSubmit(form);
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+    } on LandlordApiException catch (error) {
+      if (!mounted) return;
+      setState(() => _sending = false);
+      _message(error.fieldErrors.values.firstOrNull ?? error.message);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _sending = false);
+      _message('Não foi possível enviar o cadastro. Tente novamente.');
     }
-
-    widget.onSubmit!(form);
   }
 
-  Widget _documentTypeButton(HostDocumentType documentType) {
-    final selected = _documentType == documentType;
-    final primaryColor = Theme.of(context).colorScheme.primary;
+  Widget _documentTypeButton(HostDocumentType type) {
+    final selected = _documentType == type;
+    const vinho = Color(0xFFA83232);
 
     return Expanded(
       child: Semantics(
         button: true,
         selected: selected,
         child: Material(
-          color: selected ? primaryColor : Colors.white,
+          color: selected ? vinho : Colors.white,
           borderRadius: BorderRadius.circular(12),
           child: InkWell(
-            onTap: () => setState(() => _documentType = documentType),
+            onTap: () => setState(() => _documentType = type),
             borderRadius: BorderRadius.circular(12),
             child: Container(
               padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
               decoration: BoxDecoration(
                 border: Border.all(
-                  color: selected
-                      ? primaryColor
-                      : primaryColor.withValues(alpha: 0.3),
+                  color: selected ? vinho : vinho.withValues(alpha: 0.3),
                 ),
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Text(
-                documentType.label,
+                type.label,
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: selected ? Colors.white : const Color(0xFF666666),
@@ -191,307 +297,242 @@ class _BecomeHostPageState extends State<BecomeHostPage> {
     );
   }
 
-  Widget _buildHeader() {
-    return Container(
-      width: double.infinity,
-      decoration: BoxDecoration(
-        color: const Color(0xFFA83232),
-        border: Border(
-          bottom: BorderSide(
-            color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.3),
-          ),
-        ),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 32,
-            height: 32,
-            child: IconButton(
-              onPressed: () => Navigator.of(context).maybePop(),
-              padding: const EdgeInsets.all(8),
-              constraints: const BoxConstraints.tightFor(width: 32, height: 32),
-              visualDensity: VisualDensity.compact,
-              icon: const Icon(
-                Icons.arrow_back,
-                color: Colors.white,
-                size: 26,
-              ),
-              tooltip: 'Voltar',
-            ),
-          ),
-          Expanded(
-            child: Text(
-              'Tornar-se Locador',
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 20,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-          ),
-          const SizedBox(width: 32),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPersonalInformation() => FormSection(
-    title: 'Dados Pessoais',
-    children: [
-      LabeledTextFormField(
-        label: 'Nome Completo',
-        controller: _nameController,
-        textCapitalization: TextCapitalization.words,
-        validator: _requiredField,
-      ),
-      LabeledTextFormField(
-        label: 'CPF',
-        controller: _cpfController,
-        keyboardType: TextInputType.number,
-        hintText: '123.456.789-00',
-        inputFormatters: [
-          DigitsMaskInputFormatter(
-            maxDigits: 11,
-            formatDigits: formatCpfDigits,
-          ),
-        ],
-        validator: _requiredField,
-      ),
-      LabeledTextFormField(
-        label: 'Data de Nascimento',
-        controller: _birthDateController,
-        hintText: 'dd/mm/aaaa',
-        keyboardType: TextInputType.number,
-        inputFormatters: [
-          DigitsMaskInputFormatter(
-            maxDigits: 8,
-            formatDigits: formatDateDigits,
-          ),
-        ],
-        validator: _validateBirthDate,
-        suffix: IconButton(
-          onPressed: _selectBirthDate,
-          icon: Icon(
-            Icons.calendar_today_outlined,
-            color: Theme.of(context).colorScheme.primary,
-            size: 18,
-          ),
-          tooltip: 'Selecionar data',
-        ),
-      ),
-    ],
-  );
-
-  Widget _buildIdentityInformation() => FormSection(
-    title: 'Documento de Identidade',
-    children: [
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Tipo de Documento',
-            style: TextStyle(
-              color: Color(0xFF1A1A1A),
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              _documentTypeButton(HostDocumentType.rg),
-              const SizedBox(width: 8),
-              _documentTypeButton(HostDocumentType.cnh),
-              const SizedBox(width: 8),
-              _documentTypeButton(HostDocumentType.passport),
-            ],
-          ),
-        ],
-      ),
-      Column(
-        children: [
-          DocumentUploadField(
-            label: 'Enviar foto do documento (frente)',
-            onPressed: _showUploadUnavailable,
-          ),
-          const SizedBox(height: 12),
-          DocumentUploadField(
-            label: 'Enviar foto do documento (verso)',
-            onPressed: _showUploadUnavailable,
-          ),
-        ],
-      ),
-      const Text(
-        'A foto deve estar legível e sem cortes',
-        textAlign: TextAlign.center,
-        style: TextStyle(color: Color(0xFF666666), fontSize: 11),
-      ),
-    ],
-  );
-
-  Widget _buildContactInformation() => FormSection(
-    title: 'Dados de Contato',
-    children: [
-      LabeledTextFormField(
-        label: 'E-mail cadastrado',
-        controller: _emailController,
-        keyboardType: TextInputType.emailAddress,
-      ),
-      LabeledTextFormField(
-        label: 'Telefone Principal',
-        controller: _primaryPhoneController,
-        keyboardType: TextInputType.phone,
-        hintText: '(11) 99999-9999',
-        inputFormatters: [
-          DigitsMaskInputFormatter(
-            maxDigits: 11,
-            formatDigits: formatBrazilianPhoneDigits,
-          ),
-        ],
-        validator: _requiredField,
-      ),
-      LabeledTextFormField(
-        label: 'Telefone Secundário',
-        controller: _secondaryPhoneController,
-        keyboardType: TextInputType.phone,
-        hintText: '(00) 00000-0000',
-        inputFormatters: [
-          DigitsMaskInputFormatter(
-            maxDigits: 11,
-            formatDigits: formatBrazilianPhoneDigits,
-          ),
-        ],
-      ),
-      LabeledTextFormField(
-        label: 'Telefone Comercial (Opcional)',
-        controller: _commercialPhoneController,
-        keyboardType: TextInputType.phone,
-        hintText: '(00) 0000-0000',
-        inputFormatters: [
-          DigitsMaskInputFormatter(
-            maxDigits: 11,
-            formatDigits: formatBrazilianPhoneDigits,
-          ),
-        ],
-      ),
-    ],
-  );
-
   @override
   Widget build(BuildContext context) {
-    final primaryColor = Theme.of(context).colorScheme.primary;
+    const vinho = Color(0xFFA83232);
 
     return Scaffold(
-      backgroundColor: _backgroundColor,
+      backgroundColor: const Color(0xFFF9FAFB),
       body: SafeArea(
+        bottom: false,
         child: Column(
           children: [
-            _buildHeader(),
+            const FlowHeader(
+              titulo: 'Tornar-se locador',
+              subtitulo: 'Cadastre-se para anunciar seus imóveis',
+            ),
             Expanded(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(24, 20, 24, 40),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 560),
-                    child: Form(
-                      key: _formKey,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(20),
-                            decoration: BoxDecoration(
-                              color: primaryColor,
-                              borderRadius: BorderRadius.circular(24),
-                            ),
-                            child: Row(
-                              children: [
-                                Container(
-                                  width: 48,
-                                  height: 48,
-                                  decoration: BoxDecoration(
-                                    color: Colors.white.withValues(alpha: 0.15),
-                                    borderRadius: BorderRadius.circular(24),
-                                  ),
-                                  child: Center(
-                                    child: const Icon(
-                                      Icons.home_outlined,
-                                      color: Colors.white,
-                                      size: 24,
-                                    ),
+                child: ResponsiveContent(
+                  maxWidth: 560,
+                  padding: const EdgeInsets.fromLTRB(24, 20, 24, 40),
+                  child: Form(
+                    key: _formKey,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(18),
+                          decoration: BoxDecoration(
+                            color: vinho,
+                            borderRadius: BorderRadius.circular(22),
+                          ),
+                          child: const Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(Icons.home_work_outlined, color: Colors.white, size: 30),
+                              SizedBox(width: 14),
+                              Expanded(
+                                child: Text(
+                                  'Alugue seus imóveis por diária ou por mês e '
+                                  'acompanhe as solicitações de reserva pelo app.',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 14,
+                                    height: 1.4,
+                                    fontWeight: FontWeight.w600,
                                   ),
                                 ),
-                                const SizedBox(width: 16),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        'Coloque seus imóveis para alugar e comece a ganhar!',
-                                        style: TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 15,
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                      ),
-                                      SizedBox(height: 4),
-                                      Text(
-                                        'Alugue por temporada, gerencie suas reservas e tenha total segurança no recebimento.',
-                                        style: TextStyle(
-                                          color: Colors.white.withValues(
-                                            alpha: 0.85,
-                                          ),
-                                          fontSize: 12,
-                                        ),
-                                      ),
-                                    ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 24),
+                        FormSection(
+                          title: 'Dados Pessoais',
+                          children: [
+                            LabeledTextFormField(
+                              label: 'Nome Completo',
+                              controller: _nameController,
+                              textCapitalization: TextCapitalization.words,
+                              validator: _required,
+                            ),
+                            LabeledTextFormField(
+                              label: 'CPF',
+                              controller: _cpfController,
+                              keyboardType: TextInputType.number,
+                              hintText: '123.456.789-00',
+                              inputFormatters: const [
+                                DigitsMaskInputFormatter(
+                                  maxDigits: 11,
+                                  formatDigits: formatCpfDigits,
+                                ),
+                              ],
+                              validator: _validateCpf,
+                            ),
+                            LabeledTextFormField(
+                              label: 'Data de Nascimento',
+                              controller: _birthDateController,
+                              hintText: 'dd/mm/aaaa',
+                              keyboardType: TextInputType.number,
+                              inputFormatters: const [
+                                DigitsMaskInputFormatter(
+                                  maxDigits: 8,
+                                  formatDigits: formatDateDigits,
+                                ),
+                              ],
+                              validator: _validateBirthDate,
+                              suffix: IconButton(
+                                onPressed: _selectBirthDate,
+                                icon: const Icon(
+                                  Icons.calendar_today_outlined,
+                                  color: vinho,
+                                  size: 18,
+                                ),
+                                tooltip: 'Selecionar data',
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 24),
+                        SizedBox(key: _docsKey, height: 0),
+                        FormSection(
+                          title: 'Documento de Identidade',
+                          children: [
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Tipo de Documento',
+                                  style: TextStyle(
+                                    color: Color(0xFF1A1A1A),
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
                                   ),
+                                ),
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    _documentTypeButton(HostDocumentType.rg),
+                                    const SizedBox(width: 8),
+                                    _documentTypeButton(HostDocumentType.cnh),
+                                    const SizedBox(width: 8),
+                                    _documentTypeButton(HostDocumentType.passport),
+                                  ],
                                 ),
                               ],
                             ),
-                          ),
-                          const SizedBox(height: 24),
-                          _buildPersonalInformation(),
-                          const SizedBox(height: 24),
-                          _buildIdentityInformation(),
-                          const SizedBox(height: 24),
-                          _buildContactInformation(),
-                          const SizedBox(height: 24),
-                          SizedBox(
-                            height: 52,
-                            width: double.infinity,
-                            child: FilledButton(
-                              onPressed: _submit,
-                              style: FilledButton.styleFrom(
-                                backgroundColor: primaryColor,
-                                foregroundColor: Colors.white,
-                                shape: const StadiumBorder(),
-                              ),
-                              child: const Text(
-                                'Enviar Cadastro de Locador',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w700,
+                            Column(
+                              children: [
+                                HostDocumentField(
+                                  label: 'Foto do documento (frente)',
+                                  file: _front,
+                                  hasError: _documentError,
+                                  onPick: _pickFront,
+                                  onRemove: () => setState(() => _front = null),
                                 ),
-                              ),
+                                const SizedBox(height: 12),
+                                HostDocumentField(
+                                  label: 'Foto do documento (verso)',
+                                  file: _back,
+                                  hasError: _documentError,
+                                  onPick: _pickBack,
+                                  onRemove: () => setState(() => _back = null),
+                                ),
+                              ],
                             ),
-                          ),
-                          const SizedBox(height: 12),
-                          const Text(
-                            'Seu cadastro será analisado em até 48 horas',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: Color(0xFF666666),
-                              fontSize: 12,
+                            const Text(
+                              'A foto deve estar legível e sem cortes.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: Color(0xFF666666), fontSize: 11),
                             ),
+                          ],
+                        ),
+                        const SizedBox(height: 24),
+                        FormSection(
+                          title: 'Dados de Contato',
+                          children: [
+                            LabeledTextFormField(
+                              label: 'E-mail da conta',
+                              controller: _emailController,
+                              enabled: false,
+                            ),
+                            LabeledTextFormField(
+                              label: 'Telefone Principal',
+                              controller: _primaryPhoneController,
+                              keyboardType: TextInputType.phone,
+                              hintText: '(88) 99999-9999',
+                              inputFormatters: const [
+                                DigitsMaskInputFormatter(
+                                  maxDigits: 11,
+                                  formatDigits: formatBrazilianPhoneDigits,
+                                ),
+                              ],
+                              validator: _validatePhone,
+                            ),
+                            LabeledTextFormField(
+                              label: 'Telefone Secundário (Opcional)',
+                              controller: _secondaryPhoneController,
+                              keyboardType: TextInputType.phone,
+                              hintText: '(00) 00000-0000',
+                              inputFormatters: const [
+                                DigitsMaskInputFormatter(
+                                  maxDigits: 11,
+                                  formatDigits: formatBrazilianPhoneDigits,
+                                ),
+                              ],
+                              validator: _validateOptionalPhone,
+                            ),
+                            LabeledTextFormField(
+                              label: 'Telefone Comercial (Opcional)',
+                              controller: _commercialPhoneController,
+                              keyboardType: TextInputType.phone,
+                              hintText: '(00) 0000-0000',
+                              inputFormatters: const [
+                                DigitsMaskInputFormatter(
+                                  maxDigits: 11,
+                                  formatDigits: formatBrazilianPhoneDigits,
+                                ),
+                              ],
+                              validator: _validateOptionalPhone,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 24),
+                        SizedBox(
+                          height: 52,
+                          child: FilledButton(
+                            onPressed: _sending ? null : _submit,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: vinho,
+                              foregroundColor: Colors.white,
+                              shape: const StadiumBorder(),
+                            ),
+                            child: _sending
+                                ? const SizedBox(
+                                    width: 22,
+                                    height: 22,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.5,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Text(
+                                    'Enviar Cadastro de Locador',
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
                           ),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(height: 12),
+                        const Text(
+                          'Ao enviar, você poderá cadastrar seus imóveis na hora.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Color(0xFF666666), fontSize: 12),
+                        ),
+                      ],
                     ),
                   ),
                 ),

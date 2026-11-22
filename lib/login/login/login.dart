@@ -1,5 +1,5 @@
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, kDebugMode, kIsWeb;
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show TextInput;
 
@@ -166,32 +166,7 @@ class _LoginPageState extends State<LoginPage> {
                   // LOGO E TÍTULO
                   const LoginLogo(),
 
-                  const SizedBox(height: 28),
-
-                  if (kDebugMode) ...[
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFFF4E5),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Acesso temporário para demonstração',
-                            style: TextStyle(fontWeight: FontWeight.bold),
-                          ),
-                          const SizedBox(height: 6),
-                          Text('E-mail: ${AuthService.temporaryLoginEmail}'),
-                          Text('Senha: ${AuthService.temporaryLoginPassword}'),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 22),
-                  ] else
-                    const SizedBox(height: 52),
+                  const SizedBox(height: 80),
 
                   // CAMPO DE E-MAIL: Enter passa para a senha
                   LoginInput(

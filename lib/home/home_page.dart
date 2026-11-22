@@ -4,9 +4,8 @@ import '../favorites/favorites_page.dart';
 import '../become_host/become_host_page.dart';
 import '../favorites/favorites_store.dart';
 import '../help/help_page.dart';
-import '../landlord/landlord_property_address_page.dart';
 import '../landlord/landlord_properties_page.dart';
-import '../landlord/models/landlord_property_draft.dart';
+import '../landlord/landlord_requests_page.dart';
 import '../login/login/login.dart';
 import '../profile/profile_page.dart';
 import '../search/buscar_page.dart';
@@ -20,6 +19,7 @@ import 'components/search_invite.dart';
 import 'home_status.dart';
 import '../responsive_content.dart';
 import '../services/auth_service.dart';
+import '../services/landlord_service.dart';
 import '../services/property_service.dart';
 import '../services/reservation_service.dart';
 import '../properties/property_details_page.dart';
@@ -46,13 +46,13 @@ class _HomePageState extends State<HomePage> {
   final _authService = AuthService();
   final _propertyService = PropertyService();
   final _reservationService = ReservationService();
+  final _landlordService = LandlordService();
   final _buscaController = TextEditingController();
 
   AuthUser? _user;
   bool _isLandlord = false;
   List<Property> _destaques = [];
   List<Property> _recentes = [];
-  final List<LandlordPropertyDraft> _landlordProperties = [];
   HomeStatus? _status;
   bool _loading = true;
   String? _loadError;
@@ -65,10 +65,17 @@ class _HomePageState extends State<HomePage> {
     _isLandlord = widget.user?.isLandlord ?? false;
     // Quando uma solicitação é criada ou cancelada, o card de status atualiza.
     ReservationService.changes.addListener(_carregarStatus);
+
+    // Favoritos gravados na conta.
+    FavoritesStore.instance.onError = _aviso;
+    FavoritesStore.instance.load();
+
     _carregarTudo();
 
     NotificationCenter.instance.start(
-      onSelected: (_) { if (mounted) _abrirReservas(); },
+      onSelected: (_) {
+        if (mounted) _abrirReservas();
+      },
     );
   }
 
@@ -78,6 +85,7 @@ class _HomePageState extends State<HomePage> {
     _buscaController.dispose();
     _propertyService.close();
     _reservationService.close();
+    _landlordService.close();
     _authService.close();
     super.dispose();
   }
@@ -98,7 +106,8 @@ class _HomePageState extends State<HomePage> {
       if (mounted) {
         setState(() {
           _user = atualizado;
-          _isLandlord = _isLandlord || atualizado.isLandlord;
+          // O papel vem sempre do servidor.
+          _isLandlord = atualizado.isLandlord;
         });
       }
     } catch (_) {
@@ -190,14 +199,16 @@ class _HomePageState extends State<HomePage> {
   // Ações
   // ---------------------------------------------------------------------------
   void _aviso(String mensagem) {
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(mensagem)));
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(mensagem)));
   }
 
-  // Destinos que ainda serão ligados (um ponto de troca para cada um).
   void _abrirAjuda() {
-    Navigator.of(context)
-        .push(MaterialPageRoute<void>(builder: (_) => const HelpPage()));
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => const HelpPage()));
   }
 
   void _abrirSeguranca() {
@@ -208,8 +219,11 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  void _abrirSolicitacoesLocador() =>
-      _aviso('A tela de solicitações do locador está em desenvolvimento.');
+  void _abrirSolicitacoesLocador() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const LandlordRequestsPage()),
+    );
+  }
 
   void _abrirStatus(HomeStatus status) {
     if (status.type == HomeStatusType.landlordPending) {
@@ -264,42 +278,8 @@ class _HomePageState extends State<HomePage> {
   void _abrirImoveisLocador() {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        settings: const RouteSettings(name: LandlordPropertiesPage.routeName),
         builder: (_) => LandlordPropertiesPage(
           userName: _user?.name ?? widget.user?.name ?? 'viajante',
-          properties: List.unmodifiable(_landlordProperties),
-          onPropertiesChanged: (properties) {
-            setState(() {
-              _landlordProperties
-                ..clear()
-                ..addAll(properties);
-            });
-          },
-          onAdicionarImovel: (onPropertyCreated) {
-            Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                settings: const RouteSettings(
-                  name: LandlordPropertyAddressPage.routeName,
-                ),
-                builder: (_) => LandlordPropertyAddressPage(
-                  onPropertyCreated: (property) {
-                    onPropertyCreated(property);
-                    Navigator.of(context).popUntil(
-                      (route) =>
-                          route.settings.name ==
-                          LandlordPropertiesPage.routeName,
-                    );
-                    _aviso('Imóvel adicionado à lista de demonstração.');
-                  },
-                  onItemSelecionado: (indice) {
-                    if (indice == 5) return;
-                    Navigator.of(context).popUntil((route) => route.isFirst);
-                    _selecionarNavegacao(indice);
-                  },
-                ),
-              ),
-            );
-          },
           onItemSelecionado: (indice) {
             if (indice == 5) return;
             Navigator.of(context).pop();
@@ -308,6 +288,41 @@ class _HomePageState extends State<HomePage> {
         ),
       ),
     );
+  }
+
+  /// Envia o cadastro de locador para a API. Se o servidor aprovar, o papel
+  /// da conta muda para locador.
+  Future<void> _enviarCadastroLocador(HostRegistration form) async {
+    await _landlordService.becomeLandlord(form);
+
+    try {
+      final atualizado = await _authService.currentUser();
+      if (mounted) setState(() => _user = atualizado);
+    } catch (_) {}
+
+    if (mounted) setState(() => _isLandlord = true);
+  }
+
+  Future<void> _abrirCadastroLocador() async {
+    final user = _user ?? widget.user;
+    if (user == null) {
+      _aviso('Não foi possível carregar seus dados. Tente novamente.');
+      return;
+    }
+
+    final concluiu = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) =>
+            BecomeHostPage(user: user, onSubmit: _enviarCadastroLocador),
+      ),
+    );
+
+    if (concluiu != true || !mounted) return;
+
+    // Volta para a Home e abre a área do locador.
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    _aviso('Cadastro concluído! Agora você é locador.');
+    _abrirImoveisLocador();
   }
 
   void _abrirReservas() {
@@ -329,25 +344,13 @@ class _HomePageState extends State<HomePage> {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => ProfilePage(
-          nomeUsuario: widget.user?.name ?? 'viajante',
-          user: widget.user,
+          nomeUsuario: _user?.name ?? widget.user?.name ?? 'viajante',
+          user: _user ?? widget.user,
           authService: _authService,
           indiceSelecionado: indice,
           mostrarLocador: _isLandlord,
           onLogout: _sairDaConta,
-          onTornarLocador: () {
-            Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => BecomeHostPage(
-                  onSubmit: (_) {
-                    setState(() => _isLandlord = true);
-                    Navigator.of(context).popUntil((route) => route.isFirst);
-                    _aviso('Cadastro de locador concluído nesta demonstração.');
-                  },
-                ),
-              ),
-            );
-          },
+          onTornarLocador: _abrirCadastroLocador,
           onSeguranca: _abrirSeguranca,
           onAjuda: _abrirAjuda,
           onItemSelecionado: (selectedIndex) {
@@ -366,7 +369,7 @@ class _HomePageState extends State<HomePage> {
             } else if (selectedIndex == 4) {
               _abrirConta(4);
             } else if (selectedIndex == 5) {
-              _aviso('A área do locador estará disponível em breve.');
+              _abrirImoveisLocador();
             }
           },
         ),
@@ -383,6 +386,7 @@ class _HomePageState extends State<HomePage> {
 
     await NotificationCenter.instance.stop();
 
+    FavoritesStore.instance.onError = null;
     FavoritesStore.instance.clear();
 
     if (!mounted) return;

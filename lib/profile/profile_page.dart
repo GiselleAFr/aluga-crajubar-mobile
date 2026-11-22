@@ -73,8 +73,9 @@ class _ProfilePageState extends State<ProfilePage> {
   String? _erroReservas;
 
   void _aviso(String mensagem) {
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(mensagem)));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(mensagem)));
   }
 
   @override
@@ -137,10 +138,7 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   Future<void> _atualizar() async {
-    await Future.wait([
-      _carregarUsuario(),
-      _carregarReservas(silencioso: true),
-    ]);
+    await Future.wait([_carregarUsuario(), _carregarReservas(silencioso: true)]);
   }
 
   /// Hospedagens concluídas: confirmadas e com a saída já ocorrida.
@@ -180,9 +178,7 @@ class _ProfilePageState extends State<ProfilePage> {
 
   void _abrirHistoricoCompleto() {
     Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => HistoryPage(estadias: _historico),
-      ),
+      MaterialPageRoute<void>(builder: (_) => HistoryPage(estadias: _historico)),
     );
   }
 
@@ -215,6 +211,9 @@ class _ProfilePageState extends State<ProfilePage> {
 
     final historico = _historico;
     final temDados = !_carregandoReservas && _erroReservas == null;
+
+    // Quem já é locador não precisa da opção "Tornar-se um Locador".
+    final ehLocador = widget.mostrarLocador || (_user?.isLandlord ?? false);
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8F7F5),
@@ -267,14 +266,11 @@ class _ProfilePageState extends State<ProfilePage> {
                               widget.onSeguranca ??
                               () => _aviso('Segurança e login em breve.'),
                           onNotificacoes:
-                              widget.onNotificacoes ??
-                              _abrirNotificacoes,
-                          /*onMetodoPagamento:
-                              widget.onMetodoPagamento ??
-                              () => _aviso('Método de pagamento em breve.'),*/
-                          onTornarLocador:
-                              widget.onTornarLocador ??
-                              () => _aviso('Cadastro de locador em breve.'),
+                              widget.onNotificacoes ?? _abrirNotificacoes,
+                          onTornarLocador: ehLocador
+                              ? null
+                              : (widget.onTornarLocador ??
+                                    () => _aviso('Cadastro de locador em breve.')),
                           onAjuda:
                               widget.onAjuda ??
                               () => _aviso('Ajuda e suporte em breve.'),
@@ -299,7 +295,7 @@ class _ProfilePageState extends State<ProfilePage> {
       bottomNavigationBar: HomeBottomNavigation(
         indiceSelecionado: widget.indiceSelecionado,
         onItemSelecionado: (index) => widget.onItemSelecionado?.call(index),
-        mostrarLocador: widget.mostrarLocador,
+        mostrarLocador: ehLocador,
       ),
     );
   }

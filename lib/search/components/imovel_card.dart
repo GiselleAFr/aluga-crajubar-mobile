@@ -1,15 +1,23 @@
 import 'package:flutter/material.dart';
 
+import '../../reservation/reservation_pricing.dart';
+
 class ImovelCard extends StatelessWidget {
   final Map<String, dynamic> imovel;
   final VoidCallback onReservar;
   final VoidCallback? onTap;
+
+  /// Coração de favorito (opcional). Só aparece se [onFavorito] for informado.
+  final bool favorito;
+  final VoidCallback? onFavorito;
 
   const ImovelCard({
     super.key,
     required this.imovel,
     required this.onReservar,
     this.onTap,
+    this.favorito = false,
+    this.onFavorito,
   });
 
   @override
@@ -44,8 +52,7 @@ class ImovelCard extends StatelessWidget {
                       (imovel['imagem'] == null ||
                           imovel['imagem'].toString().isEmpty)
                       ? _imagemIndisponivel()
-                      : Image.network(
-                          imovel['imagem'].toString(),
+                      : Image.network(imovel['imagem'].toString(), webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
                           width: double.infinity,
                           fit: BoxFit.cover,
                           errorBuilder: (_, _, _) => _imagemIndisponivel(),
@@ -81,9 +88,29 @@ class ImovelCard extends StatelessWidget {
                       ),
                     ),
                   ),
+                if (onFavorito != null)
+                  Positioned(
+                    top: 6,
+                    right: 6,
+                    child: InkWell(
+                      onTap: onFavorito,
+                      customBorder: const CircleBorder(),
+                      child: Container(
+                        padding: const EdgeInsets.all(5),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.95),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          favorito ? Icons.favorite : Icons.favorite_border,
+                          size: 18,
+                          color: const Color(0xFFA83232),
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             ),
-
             Padding(
               padding: const EdgeInsets.fromLTRB(6, 6, 6, 7),
               child: Column(
@@ -110,8 +137,7 @@ class ImovelCard extends StatelessWidget {
                     TextSpan(
                       children: [
                         TextSpan(
-                          text:
-                              'R\$ ${preco.toStringAsFixed(2).replaceAll('.', ',')}',
+                          text: ReservationPricing.formatarMoeda(preco),
                           style: const TextStyle(
                             color: Color(0xFFA83232),
                             fontWeight: FontWeight.bold,
@@ -120,7 +146,10 @@ class ImovelCard extends StatelessWidget {
                         ),
                         TextSpan(
                           text: ' ${imovel['periodo_preco'] ?? '/mês'}',
-                          style: TextStyle(color: Colors.black54, fontSize: 12),
+                          style: const TextStyle(
+                            color: Colors.black54,
+                            fontSize: 12,
+                          ),
                         ),
                       ],
                     ),

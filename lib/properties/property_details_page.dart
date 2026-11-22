@@ -115,8 +115,7 @@ class PropertyDetailsPage extends StatelessWidget {
                         color: _primary,
                       ),
                     )
-                  : Image.network(
-                      property.imagem!,
+                  : Image.network(property.imagem!, webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
                       fit: BoxFit.cover,
                       errorBuilder: (_, _, _) => Container(
                         color: const Color(0xFFE5DAD3),

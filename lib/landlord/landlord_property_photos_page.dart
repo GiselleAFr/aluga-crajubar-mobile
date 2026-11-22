@@ -1,24 +1,24 @@
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:file_selector/file_selector.dart';
 
+import '../home/models/property.dart';
+import '../responsive_content.dart';
+import '../services/landlord_service.dart';
+import '../shared/flow_header.dart';
 import 'landlord_property_details_page.dart';
-import 'models/landlord_property_address.dart';
-import 'models/landlord_property_draft.dart';
+import 'models/landlord_address.dart';
 
+/// Etapa 2 do cadastro de imóvel: fotos.
 class LandlordPropertyPhotosPage extends StatefulWidget {
   const LandlordPropertyPhotosPage({
     super.key,
     required this.address,
-    this.initialProperty,
-    this.onPropertyCreated,
     this.onPickFiles,
   });
 
-  final LandlordPropertyAddress address;
-  final LandlordPropertyDraft? initialProperty;
-  final ValueChanged<LandlordPropertyDraft>? onPropertyCreated;
-  final Future<List<Uint8List>?> Function(int remaining)? onPickFiles;
+  final LandlordAddress address;
+  final Future<List<PickedPhoto>?> Function(int remaining)? onPickFiles;
 
   @override
   State<LandlordPropertyPhotosPage> createState() =>
@@ -31,36 +31,33 @@ class _LandlordPropertyPhotosPageState
   static const _almond = Color(0xFFE8BDBD);
   static const _soft = Color(0xFFFDECEC);
   static const _maxPhotos = 10;
+  static const _maxBytes = 10 * 1024 * 1024;
 
-  final List<Uint8List> _photos = [];
-  int? _mainPhotoIndex;
+  final List<PickedPhoto> _photos = [];
+  int _mainPhotoIndex = 0;
   bool _isPicking = false;
 
-  bool get _isEditing => widget.initialProperty != null;
-
-  @override
-  void initState() {
-    super.initState();
-    final property = widget.initialProperty;
-    if (property != null) {
-      _photos.addAll(property.photos);
-      _mainPhotoIndex = property.mainPhotoIndex;
-    }
-  }
-
-  Widget _dashedBorder({required Widget child, required double radius}) =>
-      CustomPaint(
-        foregroundPainter: _DashedBorderPainter(color: _almond, radius: radius),
-        child: child,
-      );
-
-  Future<List<Uint8List>?> _pickImages(int remaining) async {
+  Future<List<PickedPhoto>?> _pickImages(int remaining) async {
     final selected = await openFiles(
       acceptedTypeGroups: const [
         XTypeGroup(label: 'Imagens', extensions: ['jpg', 'jpeg', 'png']),
       ],
     );
-    return Future.wait(selected.map((image) => image.readAsBytes()));
+
+    final photos = <PickedPhoto>[];
+    var skipped = 0;
+    for (final file in selected) {
+      final bytes = await file.readAsBytes();
+      if (bytes.lengthInBytes > _maxBytes) {
+        skipped++;
+        continue;
+      }
+      photos.add(PickedPhoto(name: file.name, bytes: bytes));
+    }
+    if (skipped > 0 && mounted) {
+      _showMessage('$skipped imagem(ns) acima de 10 MB foi(ram) ignorada(s).');
+    }
+    return photos;
   }
 
   Future<void> _addImages() async {
@@ -73,11 +70,7 @@ class _LandlordPropertyPhotosPageState
           await (widget.onPickFiles?.call(remaining) ?? _pickImages(remaining));
       if (!mounted || picked == null || picked.isEmpty) return;
 
-      final additions = picked.take(remaining).toList();
-      setState(() {
-        _mainPhotoIndex ??= 0;
-        _photos.addAll(additions);
-      });
+      setState(() => _photos.addAll(picked.take(remaining)));
 
       if (picked.length > remaining) {
         _showMessage('É possível adicionar no máximo $_maxPhotos fotos.');
@@ -95,39 +88,41 @@ class _LandlordPropertyPhotosPageState
   void _removePhoto(int index) {
     setState(() {
       _photos.removeAt(index);
-      if (_photos.isEmpty) {
-        _mainPhotoIndex = null;
-      } else if (_mainPhotoIndex == index) {
+      if (_photos.isEmpty || _mainPhotoIndex == index) {
         _mainPhotoIndex = 0;
-      } else if (_mainPhotoIndex != null && _mainPhotoIndex! > index) {
-        _mainPhotoIndex = _mainPhotoIndex! - 1;
+      } else if (_mainPhotoIndex > index) {
+        _mainPhotoIndex--;
       }
     });
   }
 
   void _showMessage(String message) {
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 
-  void _continue() {
+  Future<void> _continue() async {
     if (_photos.isEmpty) {
       _showMessage('Adicione ao menos uma foto para continuar.');
       return;
     }
 
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
+    final created = await Navigator.of(context).push<Property>(
+      MaterialPageRoute<Property>(
         builder: (_) => LandlordPropertyDetailsPage(
           address: widget.address,
           photos: List.unmodifiable(_photos),
-          mainPhotoIndex: _mainPhotoIndex ?? 0,
-          initialProperty: widget.initialProperty,
-          onPropertyCreated: widget.onPropertyCreated,
+          mainPhotoIndex: _mainPhotoIndex,
         ),
       ),
     );
+    if (created != null && mounted) Navigator.of(context).pop(created);
   }
+
+  Widget _dashedBorder({required Widget child, required double radius}) =>
+      CustomPaint(
+        foregroundPainter: _DashedBorderPainter(color: _almond, radius: radius),
+        child: child,
+      );
 
   Widget _buildUploadTarget({required bool compact}) {
     final isFull = _photos.length >= _maxPhotos;
@@ -145,71 +140,45 @@ class _LandlordPropertyPhotosPageState
               color: Colors.white,
               borderRadius: BorderRadius.circular(compact ? 16 : 20),
             ),
-            child: compact
-                ? Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Container(
-                        width: 32,
-                        height: 32,
-                        decoration: const BoxDecoration(
-                          color: _soft,
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(Icons.add, color: _wine, size: 20),
-                      ),
-                      const SizedBox(height: 5),
-                      Text(
-                        'Adicionar',
-                        style: TextStyle(
-                          color: _wine,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  )
-                : Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Container(
-                        width: 48,
-                        height: 48,
-                        decoration: const BoxDecoration(
-                          color: _soft,
-                          shape: BoxShape.circle,
-                        ),
-                        child: _isPicking
-                            ? const Padding(
-                                padding: EdgeInsets.all(14),
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : const Icon(
-                                Icons.photo_camera_outlined,
-                                color: _wine,
-                              ),
-                      ),
-                      const SizedBox(height: 10),
-                      const Text(
-                        'Adicionar imagens',
-                        style: TextStyle(
-                          color: Color(0xFF1A1A1A),
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 3),
-                      const Text(
-                        'JPG ou PNG • até 10 fotos',
-                        style: TextStyle(
-                          color: Color(0xFF666666),
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Container(
+                  width: compact ? 32 : 48,
+                  height: compact ? 32 : 48,
+                  decoration: const BoxDecoration(
+                    color: _soft,
+                    shape: BoxShape.circle,
                   ),
+                  child: _isPicking && !compact
+                      ? const Padding(
+                          padding: EdgeInsets.all(14),
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Icon(
+                          compact ? Icons.add : Icons.photo_camera_outlined,
+                          color: _wine,
+                          size: compact ? 20 : 24,
+                        ),
+                ),
+                SizedBox(height: compact ? 5 : 10),
+                Text(
+                  compact ? 'Adicionar' : 'Adicionar imagens',
+                  style: TextStyle(
+                    color: compact ? _wine : const Color(0xFF1A1A1A),
+                    fontSize: compact ? 11 : 14,
+                    fontWeight: compact ? FontWeight.w600 : FontWeight.w700,
+                  ),
+                ),
+                if (!compact) ...[
+                  const SizedBox(height: 3),
+                  const Text(
+                    'JPG ou PNG • até 10 fotos',
+                    style: TextStyle(color: Color(0xFF666666), fontSize: 11),
+                  ),
+                ],
+              ],
+            ),
           ),
         ),
       ),
@@ -228,7 +197,7 @@ class _LandlordPropertyPhotosPageState
         child: Stack(
           fit: StackFit.expand,
           children: [
-            Image.memory(_photos[index], fit: BoxFit.cover),
+            Image.memory(_photos[index].bytes, fit: BoxFit.cover),
             Positioned(
               top: 8,
               right: 8,
@@ -238,10 +207,7 @@ class _LandlordPropertyPhotosPageState
                 child: IconButton(
                   onPressed: () => _removePhoto(index),
                   tooltip: 'Remover foto',
-                  constraints: const BoxConstraints.tightFor(
-                    width: 28,
-                    height: 28,
-                  ),
+                  constraints: const BoxConstraints.tightFor(width: 28, height: 28),
                   padding: EdgeInsets.zero,
                   icon: const Icon(Icons.close, color: _wine, size: 18),
                 ),
@@ -252,11 +218,7 @@ class _LandlordPropertyPhotosPageState
               bottom: 8,
               child: isMain
                   ? Container(
-                      key: ValueKey('main-photo-$index'),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 5,
-                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                       decoration: BoxDecoration(
                         color: _soft,
                         borderRadius: BorderRadius.circular(8),
@@ -276,18 +238,12 @@ class _LandlordPropertyPhotosPageState
                         backgroundColor: Colors.white.withValues(alpha: 0.92),
                         foregroundColor: _wine,
                         minimumSize: Size.zero,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
-                          vertical: 5,
-                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
                       child: const Text(
                         'Definir como principal',
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                        ),
+                        style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700),
                       ),
                     ),
             ),
@@ -300,14 +256,16 @@ class _LandlordPropertyPhotosPageState
   Widget _buildGallery() => LayoutBuilder(
     builder: (context, constraints) {
       final itemWidth = (constraints.maxWidth - 10) / 2;
-      final children = <Widget>[
-        for (var index = 0; index < _photos.length; index++)
-          _buildPhotoCard(index, itemWidth),
-        if (_photos.length < _maxPhotos)
-          SizedBox(width: itemWidth, child: _buildUploadTarget(compact: true)),
-      ];
-
-      return Wrap(spacing: 10, runSpacing: 16, children: children);
+      return Wrap(
+        spacing: 10,
+        runSpacing: 16,
+        children: [
+          for (var index = 0; index < _photos.length; index++)
+            _buildPhotoCard(index, itemWidth),
+          if (_photos.length < _maxPhotos)
+            SizedBox(width: itemWidth, child: _buildUploadTarget(compact: true)),
+        ],
+      );
     },
   );
 
@@ -318,117 +276,69 @@ class _LandlordPropertyPhotosPageState
       bottom: false,
       child: Column(
         children: [
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
-            decoration: const BoxDecoration(
-              color: _wine,
-              boxShadow: [
-                BoxShadow(
-                  color: Color(0x14A83232),
-                  blurRadius: 18,
-                  offset: Offset(0, 8),
-                ),
-              ],
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                IconButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  tooltip: 'Voltar',
-                  style: IconButton.styleFrom(
-                    backgroundColor: Colors.white.withValues(alpha: 0.1),
-                    foregroundColor: Colors.white,
-                    fixedSize: const Size(36, 36),
-                    padding: EdgeInsets.zero,
-                  ),
-                  icon: const Icon(Icons.arrow_back, size: 18),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  _isEditing ? 'Edição de imóvel' : 'Etapa 4 de 5',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  _isEditing ? 'Editar fotos do imóvel' : 'Fotos do imóvel',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 24,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                Text(
-                  _isEditing
-                      ? 'Adicione, remova ou escolha a foto principal do imóvel.'
-                      : 'Mostre os melhores detalhes e ajude seu anúncio a se destacar.',
-                  style: TextStyle(
-                    color: Color(0xFFF7DADA),
-                    fontSize: 13,
-                    height: 1.4,
-                  ),
-                ),
-              ],
-            ),
+          const FlowHeader(
+            titulo: 'Fotos do imóvel',
+            subtitulo: 'Mostre os melhores detalhes',
+            etapa: 'Etapa 2 de 3',
           ),
           Expanded(
             child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text(
-                    'ADICIONE SUAS FOTOS',
-                    style: TextStyle(
-                      color: _wine,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w800,
+              child: ResponsiveContent(
+                maxWidth: 560,
+                padding: const EdgeInsets.fromLTRB(22, 22, 22, 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'SUAS FOTOS',
+                      style: TextStyle(
+                        color: _wine,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
-                  ),
-                  Text(
-                    '${_photos.length} de $_maxPhotos',
-                    style: const TextStyle(
-                      color: Color(0xFF666666),
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
+                    Text(
+                      '${_photos.length} de $_maxPhotos',
+                      style: const TextStyle(
+                        color: Color(0xFF666666),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 16),
-                  _buildUploadTarget(compact: false),
-                  if (_photos.isNotEmpty) ...[
                     const SizedBox(height: 16),
-                    _buildGallery(),
-                  ],
-                  const SizedBox(height: 16),
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: _soft,
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: const Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('💡', style: TextStyle(fontSize: 16)),
-                        SizedBox(height: 8),
-                        Text(
-                          'Use fotos claras e horizontais. A primeira imagem será a capa do anúncio.',
-                          style: TextStyle(
-                            color: Color(0xFF666666),
-                            fontSize: 11,
-                            height: 1.4,
+                    _buildUploadTarget(compact: false),
+                    if (_photos.isNotEmpty) ...[
+                      const SizedBox(height: 16),
+                      _buildGallery(),
+                    ],
+                    const SizedBox(height: 16),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: _soft,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: const Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(Icons.lightbulb_outline, color: _wine, size: 18),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Use fotos claras e horizontais. A foto principal '
+                              'é a capa do anúncio.',
+                              style: TextStyle(
+                                color: Color(0xFF666666),
+                                fontSize: 12,
+                                height: 1.4,
+                              ),
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -438,20 +348,19 @@ class _LandlordPropertyPhotosPageState
     bottomNavigationBar: SafeArea(
       top: false,
       child: Container(
-        height: 96,
-        padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+        padding: const EdgeInsets.fromLTRB(24, 14, 24, 16),
         decoration: const BoxDecoration(
           color: Colors.white,
           border: Border(top: BorderSide(color: _almond)),
         ),
         child: SizedBox(
+          height: 50,
           width: double.infinity,
           child: FilledButton(
             onPressed: _continue,
             style: FilledButton.styleFrom(
               backgroundColor: _wine,
               shape: const StadiumBorder(),
-              elevation: 4,
             ),
             child: const Text(
               'Continuar',

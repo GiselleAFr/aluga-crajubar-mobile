@@ -4,7 +4,7 @@ import 'package:app_links/app_links.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
-import 'login/login/login.dart';
+import 'login/auth_gate.dart';
 import 'login/recovery/recovery.dart';
 
 import 'shared/app_scroll_behavior.dart';
@@ -74,8 +74,9 @@ class _MeuAppState extends State<MeuApp> {
       useMaterial3: true,
       fontFamily: 'Roboto',
       scaffoldBackgroundColor: const Color(0xFFF8F7F5),
-      colorScheme: ColorScheme.fromSeed(seedColor: _loginRed)
-          .copyWith(primary: _loginRed),
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: _loginRed,
+      ).copyWith(primary: _loginRed),
     );
 
     return MaterialApp(
@@ -128,7 +129,7 @@ class _MeuAppState extends State<MeuApp> {
           labelSmall: baseTheme.textTheme.labelSmall?.copyWith(fontSize: 12),
         ),
       ),
-      home: const LoginPage(),
+      home: const AuthGate(),
     );
   }
 }

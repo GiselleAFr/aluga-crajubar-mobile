@@ -24,7 +24,7 @@ class ProfileHistorySection extends StatelessWidget {
   final VoidCallback? onVerTodos;
   final ValueChanged<Reservation> onTap;
 
-  static const _vinho = Color(0xFFA83232);
+  static const _vinho = Color(0xFF963333);
   static const _borda = Color(0xFFE8D8D1);
 
   @override
@@ -39,7 +39,7 @@ class ProfileHistorySection extends StatelessWidget {
                 'Histórico',
                 style: TextStyle(
                   color: _vinho,
-                  fontSize: 18,
+                  fontSize: 16,
                   fontWeight: FontWeight.bold,
                 ),
               ),
@@ -158,7 +158,7 @@ class _CartaoEstadia extends StatelessWidget {
     width: 190,
     height: 64,
     color: const Color(0xFFE7DDD6),
-    child: const Icon(Icons.home_outlined, color: Color(0xFFA83232)),
+    child: const Icon(Icons.home_outlined, color: Color(0xFF963333)),
   );
 
   @override
@@ -186,8 +186,7 @@ class _CartaoEstadia extends StatelessWidget {
             if (imagem == null || imagem.isEmpty)
               _placeholder()
             else
-              Image.network(
-                imagem,
+              Image.network(imagem, webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
                 width: 190,
                 height: 64,
                 fit: BoxFit.cover,
@@ -199,10 +198,7 @@ class _CartaoEstadia extends StatelessWidget {
                 reserva.propertyName,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.bold,
-                ),
+                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
               ),
             ),
             Padding(
@@ -223,7 +219,7 @@ class _CartaoEstadia extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
                   fontSize: 12,
-                  color: Color(0xFFA83232),
+                  color: Color(0xFF963333),
                   fontWeight: FontWeight.w600,
                 ),
               ),

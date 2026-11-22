@@ -1,24 +1,34 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'models/landlord_property_address.dart';
-import 'models/landlord_property_draft.dart';
+import '../home/models/property.dart';
+import '../responsive_content.dart';
+import '../services/landlord_service.dart';
+import '../shared/flow_header.dart';
+import '../utils/form_scroll.dart';
+import 'landlord_location_edit_page.dart';
+import 'landlord_photos_manager_page.dart';
+import 'models/landlord_address.dart';
 
+/// Etapa 3 do cadastro de imóvel (detalhes) ou edição de um imóvel existente.
+/// Devolve o [Property] salvo ao fechar.
 class LandlordPropertyDetailsPage extends StatefulWidget {
   const LandlordPropertyDetailsPage({
     super.key,
-    required this.address,
-    required this.photos,
-    required this.mainPhotoIndex,
+    this.address,
+    this.photos = const [],
+    this.mainPhotoIndex = 0,
     this.initialProperty,
-    this.onPropertyCreated,
-  });
+    this.onChanged,
+  }) : assert(address != null || initialProperty != null);
 
-  final LandlordPropertyAddress address;
-  final List<Uint8List> photos;
+  final LandlordAddress? address;
+  final List<PickedPhoto> photos;
   final int mainPhotoIndex;
-  final LandlordPropertyDraft? initialProperty;
-  final ValueChanged<LandlordPropertyDraft>? onPropertyCreated;
+  final Property? initialProperty;
+
+  /// Chamado quando fotos ou localização são alteradas na edição.
+  final ValueChanged<Property>? onChanged;
 
   @override
   State<LandlordPropertyDetailsPage> createState() =>
@@ -31,161 +41,305 @@ class _LandlordPropertyDetailsPageState
   static const _almond = Color(0xFFE8BDBD);
   static const _muted = Color(0xFF666666);
 
+  static const _tipos = <(String, String)>[
+    ('casa', 'Casa'),
+    ('apartamento', 'Apartamento'),
+    ('quarto', 'Quarto'),
+    ('pousada', 'Pousada'),
+    ('kitnet', 'Kitnet'),
+    ('comercial', 'Comercial'),
+    ('terreno', 'Terreno'),
+    ('outro', 'Outro'),
+  ];
+
+  static const _statuses = <(String, String)>[
+    ('available', 'Disponível'),
+    ('rented', 'Alugado'),
+    ('unavailable', 'Indisponível'),
+  ];
+
+  final LandlordService _service = LandlordService();
   final _formKey = GlobalKey<FormState>();
-  final _nameController = TextEditingController();
-  final _descriptionController = TextEditingController();
-  final _priceController = TextEditingController();
-  LandlordPropertyStatus _status = LandlordPropertyStatus.available;
+  late final TextEditingController _name;
+  late final TextEditingController _description;
+  late final TextEditingController _price;
+  late final TextEditingController _rooms;
+  late final TextEditingController _bathrooms;
+  late final TextEditingController _area;
+
+  String _tipo = 'casa';
+  String _modalidade = 'diaria';
+  String _status = 'available';
+  bool _saving = false;
+
+  /// Última versão do imóvel (muda ao editar fotos ou localização).
+  Property? _current;
 
   bool get _isEditing => widget.initialProperty != null;
 
   @override
   void initState() {
     super.initState();
-    final property = widget.initialProperty;
-    if (property != null) {
-      _nameController.text = property.name;
-      _descriptionController.text = property.description;
-      _priceController.text = property.pricePerNight
-          .toStringAsFixed(2)
-          .replaceAll('.', ',');
-      _status = property.status;
+    final p = widget.initialProperty;
+    _current = p;
+    _name = TextEditingController(text: p?.nome ?? '');
+    _description = TextEditingController(text: p?.descricao ?? '');
+    _price = TextEditingController(
+      text: p == null ? '' : p.preco.toStringAsFixed(2).replaceAll('.', ','),
+    );
+    _rooms = TextEditingController(text: '${p?.quartos ?? 1}');
+    _bathrooms = TextEditingController(text: '${p?.banheiros ?? 1}');
+    _area = TextEditingController(
+      text: p?.area == null ? '' : p!.area!.toStringAsFixed(2).replaceAll('.', ','),
+    );
+
+    if (p != null) {
+      _tipo = _tipos.any((t) => t.$1 == p.tipo) ? p.tipo : 'outro';
+      _modalidade = p.periodoLocacao == 'mensal' ? 'mensal' : 'diaria';
+      _status = _statuses.any((s) => s.$1 == p.status) ? p.status! : 'available';
     }
   }
 
   @override
   void dispose() {
-    _nameController.dispose();
-    _descriptionController.dispose();
-    _priceController.dispose();
+    _name.dispose();
+    _description.dispose();
+    _price.dispose();
+    _rooms.dispose();
+    _bathrooms.dispose();
+    _area.dispose();
+    _service.close();
     super.dispose();
   }
 
-  String? _required(String? value) =>
-      value == null || value.trim().isEmpty ? 'Campo obrigatório' : null;
+  String? _required(String? v) =>
+      v == null || v.trim().isEmpty ? 'Campo obrigatório' : null;
 
-  String? _validatePrice(String? value) {
-    final requiredError = _required(value);
-    if (requiredError != null) return requiredError;
+  double? _number(String text) =>
+      double.tryParse(text.trim().replaceAll(',', '.'));
 
-    final normalizedPrice = value!.replaceAll(',', '.');
-    final price = double.tryParse(normalizedPrice);
-    if (price == null || price <= 0) {
-      return 'Informe um preço maior que zero';
-    }
-
-    return null;
+  String? _validatePrice(String? v) {
+    final error = _required(v);
+    if (error != null) return error;
+    final price = _number(v!);
+    return price == null || price <= 0 ? 'Informe um preço maior que zero' : null;
   }
 
-  Widget _buildField({
-    required String label,
-    required String hint,
-    required TextEditingController controller,
-    String? Function(String?)? validator,
-    TextInputType? keyboardType,
-    List<TextInputFormatter> inputFormatters = const [],
-    int maxLines = 1,
-    Widget? prefix,
-    String? helperText,
-  }) => Column(
+  String? _validateCount(String? v) {
+    final error = _required(v);
+    if (error != null) return error;
+    return int.tryParse(v!.trim()) == null ? 'Informe um número' : null;
+  }
+
+  InputDecoration _decoration(String hint, {String? prefixText}) =>
+      InputDecoration(
+        hintText: hint,
+        hintStyle: const TextStyle(color: _muted, fontSize: 14),
+        prefixText: prefixText,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        filled: true,
+        fillColor: Colors.white,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(20),
+          borderSide: const BorderSide(color: _almond),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(20),
+          borderSide: const BorderSide(color: _almond),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(20),
+          borderSide: const BorderSide(color: _wine, width: 1.5),
+        ),
+      );
+
+  Widget _label(String text) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Text(
+      text,
+      style: const TextStyle(color: _wine, fontSize: 12, fontWeight: FontWeight.w700),
+    ),
+  );
+
+  Widget _section(String text) => Padding(
+    padding: const EdgeInsets.only(top: 24, bottom: 14),
+    child: Text(
+      text,
+      style: const TextStyle(color: _wine, fontSize: 14, fontWeight: FontWeight.w800),
+    ),
+  );
+
+  Widget _dropdown(
+    String label,
+    String value,
+    List<(String, String)> options,
+    ValueChanged<String> onChanged,
+  ) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      Text(
-        label,
-        style: const TextStyle(
-          color: _wine,
-          fontSize: 12,
-          fontWeight: FontWeight.w700,
-        ),
+      _label(label),
+      DropdownButtonFormField<String>(
+        initialValue: value,
+        decoration: _decoration(''),
+        items: [
+          for (final o in options) DropdownMenuItem(value: o.$1, child: Text(o.$2)),
+        ],
+        onChanged: (v) {
+          if (v != null) setState(() => onChanged(v));
+        },
       ),
-      const SizedBox(height: 8),
-      TextFormField(
-        controller: controller,
-        validator: validator,
-        keyboardType: keyboardType,
-        inputFormatters: inputFormatters,
-        maxLines: maxLines,
-        textCapitalization: TextCapitalization.sentences,
-        style: const TextStyle(fontSize: 14, color: Color(0xFF1A1A1A)),
-        decoration: InputDecoration(
-          hintText: hint,
-          hintStyle: const TextStyle(color: _muted, fontSize: 14),
-          prefix: prefix,
-          alignLabelWithHint: maxLines > 1,
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 16,
-            vertical: 14,
-          ),
-          filled: true,
-          fillColor: Colors.white,
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(20),
-            borderSide: const BorderSide(color: _almond),
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(20),
-            borderSide: const BorderSide(color: _almond),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(20),
-            borderSide: const BorderSide(color: _wine, width: 1.5),
-          ),
-          errorBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(20),
-            borderSide: BorderSide(color: Theme.of(context).colorScheme.error),
-          ),
-          focusedErrorBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(20),
-            borderSide: BorderSide(
-              color: Theme.of(context).colorScheme.error,
-              width: 1.5,
-            ),
-          ),
-        ),
-      ),
-      if (helperText != null) ...[
-        const SizedBox(height: 6),
-        Text(
-          helperText,
-          style: const TextStyle(color: _muted, fontSize: 11, height: 1.4),
-        ),
-      ],
     ],
   );
 
-  void _editAddress() {
-    Navigator.of(context).popUntil(
-      (route) => route.settings.name == landlordPropertyAddressRouteName,
+  void _changed(Property updated) {
+    setState(() => _current = updated);
+    widget.onChanged?.call(updated);
+  }
+
+  Future<void> _openPhotos() async {
+    final property = _current;
+    if (property == null) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            LandlordPhotosManagerPage(property: property, onChanged: _changed),
+      ),
     );
   }
 
-  void _continue() {
-    if (!_formKey.currentState!.validate()) return;
-
-    final normalizedPrice = _priceController.text.replaceAll(',', '.');
-    final property = LandlordPropertyDraft(
-      name: _nameController.text.trim(),
-      description: _descriptionController.text.trim(),
-      address: widget.address,
-      pricePerNight: double.parse(normalizedPrice),
-      photos: List.unmodifiable(widget.photos),
-      mainPhotoIndex: widget.mainPhotoIndex,
-      status: _status,
+  Future<void> _openLocation() async {
+    final property = _current;
+    if (property == null) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            LandlordLocationEditPage(property: property, onChanged: _changed),
+      ),
     );
+  }
 
-    final onPropertyCreated = widget.onPropertyCreated;
-    if (onPropertyCreated != null) {
-      onPropertyCreated(property);
+  Widget _manageTile(
+    IconData icon,
+    String title,
+    String subtitle,
+    VoidCallback onTap,
+  ) => Padding(
+    padding: const EdgeInsets.only(bottom: 10),
+    child: Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: _almond),
+          ),
+          child: Row(
+            children: [
+              Icon(icon, color: _wine),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(subtitle, style: const TextStyle(fontSize: 12, color: _muted)),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right, color: _muted),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+
+  Map<String, dynamic> _commonPayload() => {
+    'titulo': _name.text.trim(),
+    'descricao': _description.text.trim(),
+    'tipo': _tipo,
+    'periodo_locacao': _modalidade,
+    'preco': _number(_price.text),
+    'quartos': int.parse(_rooms.text.trim()),
+    'banheiros': int.parse(_bathrooms.text.trim()),
+    'status': _status,
+  };
+
+  Future<Property> _create() async {
+    final address = widget.address!;
+    Property? created;
+    try {
+      created = await _service.createProperty({
+        ..._commonPayload(),
+        'finalidade': 'aluguel',
+        if (_number(_area.text) != null) 'area': _number(_area.text),
+        'cidade': address.city,
+        'bairro': address.neighborhood,
+        'endereco': address.endereco,
+        if (address.hasCoordinates) 'latitude': address.latitude,
+        if (address.hasCoordinates) 'longitude': address.longitude,
+      });
+
+      var result = created;
+      if (widget.photos.isNotEmpty) {
+        result = await _service.uploadPhotos(created.id, widget.photos);
+        final main = widget.mainPhotoIndex;
+        if (main > 0 && main < result.fotos.length) {
+          result = await _service.setCover(created.id, result.fotos[main].id);
+        }
+      }
+      return result;
+    } catch (_) {
+      // Se o imóvel foi criado mas as fotos falharam, desfaz para não deixar
+      // um anúncio incompleto.
+      if (created != null) {
+        try {
+          await _service.deleteProperty(created.id);
+        } catch (_) {}
+      }
+      rethrow;
+    }
+  }
+
+  Future<Property> _update() => _service.updateProperty(
+    widget.initialProperty!.id,
+    {..._commonPayload(), 'area': _number(_area.text)},
+  );
+
+  Future<void> _save() async {
+    FocusScope.of(context).unfocus();
+    if (_saving) return;
+    if (!_formKey.currentState!.validate()) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => scrollToFirstFormError(_formKey),
+      );
       return;
     }
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(
-          'Cadastro de demonstração concluído. A publicação ainda não está integrada.',
-        ),
-      ),
-    );
+    setState(() => _saving = true);
+    try {
+      final result = _isEditing ? await _update() : await _create();
+      if (!mounted) return;
+      Navigator.of(context).pop(result);
+    } on LandlordApiException catch (error) {
+      _fail(error.fieldErrors.values.firstOrNull ?? error.message);
+    } catch (_) {
+      _fail('Não foi possível salvar. Tente novamente.');
+    }
+  }
+
+  void _fail(String message) {
+    if (!mounted) return;
+    setState(() => _saving = false);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
@@ -195,262 +349,177 @@ class _LandlordPropertyDetailsPageState
       bottom: false,
       child: Column(
         children: [
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
-            decoration: const BoxDecoration(
-              color: _wine,
-              boxShadow: [
-                BoxShadow(
-                  color: Color(0x14A83232),
-                  blurRadius: 18,
-                  offset: Offset(0, 8),
-                ),
-              ],
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                IconButton(
-                  onPressed: () => Navigator.of(context).maybePop(),
-                  tooltip: 'Voltar',
-                  style: IconButton.styleFrom(
-                    backgroundColor: Colors.white.withValues(alpha: 0.1),
-                    foregroundColor: Colors.white,
-                    fixedSize: const Size(36, 36),
-                    padding: EdgeInsets.zero,
-                  ),
-                  icon: const Icon(Icons.arrow_back, size: 18),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  _isEditing ? 'Edição de imóvel' : 'Etapa 5 de 5',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  _isEditing ? 'Editar imóvel' : 'Detalhes do imóvel',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 24,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                Text(
-                  _isEditing
-                      ? 'Atualize as informações do seu imóvel de demonstração.'
-                      : 'Conte o que torna sua hospedagem especial.',
-                  style: TextStyle(
-                    color: Color(0xFFF7DADA),
-                    fontSize: 13,
-                    height: 1.4,
-                  ),
-                ),
-              ],
-            ),
+          FlowHeader(
+            titulo: _isEditing ? 'Editar imóvel' : 'Detalhes do imóvel',
+            subtitulo: _isEditing
+                ? 'Atualize as informações do anúncio'
+                : 'Conte o que torna sua hospedagem especial',
+            etapa: _isEditing ? null : 'Etapa 3 de 3',
           ),
           Expanded(
             child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(24, 20, 24, 32),
-              child: Form(
-                key: _formKey,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const Text(
-                      'SOBRE O IMÓVEL',
-                      style: TextStyle(
-                        color: _wine,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w800,
+              child: ResponsiveContent(
+                maxWidth: 560,
+                padding: const EdgeInsets.fromLTRB(22, 4, 22, 32),
+                child: Form(
+                  key: _formKey,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _section('SOBRE O IMÓVEL'),
+                      _label('Nome do imóvel'),
+                      TextFormField(
+                        controller: _name,
+                        textCapitalization: TextCapitalization.sentences,
+                        validator: _required,
+                        decoration: _decoration('Ex.: Casa com piscina no Centro'),
                       ),
-                    ),
-                    const SizedBox(height: 16),
-                    _buildField(
-                      label: 'Nome do imóvel',
-                      hint: 'Ex.: Pousada Padre Cícero',
-                      controller: _nameController,
-                      validator: _required,
-                    ),
-                    const SizedBox(height: 16),
-                    _buildField(
-                      label: 'Descrição do imóvel',
-                      hint:
+                      const SizedBox(height: 16),
+                      _label('Descrição'),
+                      TextFormField(
+                        controller: _description,
+                        maxLines: 5,
+                        textCapitalization: TextCapitalization.sentences,
+                        validator: _required,
+                        decoration: _decoration(
                           'Descreva os espaços, diferenciais e comodidades...',
-                      controller: _descriptionController,
-                      validator: _required,
-                      maxLines: 5,
-                      helperText: 'Uma descrição clara ajuda seus hóspedes.',
-                    ),
-                    const SizedBox(height: 24),
-                    const Text(
-                      'STATUS DO IMÓVEL',
-                      style: TextStyle(
-                        color: _wine,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    DropdownButtonFormField<LandlordPropertyStatus>(
-                      initialValue: _status,
-                      decoration: InputDecoration(
-                        labelText: 'Disponibilidade',
-                        filled: true,
-                        fillColor: Colors.white,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 14,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(20),
-                          borderSide: const BorderSide(color: _almond),
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(20),
-                          borderSide: const BorderSide(color: _almond),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(20),
-                          borderSide: const BorderSide(
-                            color: _wine,
-                            width: 1.5,
-                          ),
                         ),
                       ),
-                      items: LandlordPropertyStatus.values
-                          .map(
-                            (status) => DropdownMenuItem(
-                              value: status,
-                              child: Text(status.label),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (status) {
-                        if (status != null) {
-                          setState(() => _status = status);
-                        }
-                      },
-                    ),
-                    const SizedBox(height: 24),
-                    Row(
-                      children: [
-                        const Expanded(
-                          child: Text(
-                            'LOCALIZAÇÃO',
-                            style: TextStyle(
-                              color: _wine,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                        if (!_isEditing)
-                          TextButton.icon(
-                            onPressed: _editAddress,
-                            icon: const Icon(Icons.edit_outlined, size: 15),
-                            label: const Text('Editar'),
-                            style: TextButton.styleFrom(
-                              foregroundColor: _wine,
-                              padding: EdgeInsets.zero,
-                            ),
-                          ),
-                      ],
-                    ),
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        border: Border.all(color: _almond),
-                        borderRadius: BorderRadius.circular(18),
+                      const SizedBox(height: 16),
+                      _dropdown('Tipo do imóvel', _tipo, _tipos, (v) => _tipo = v),
+                      _section('PREÇO'),
+                      _label('Cobrança'),
+                      SegmentedButton<String>(
+                        segments: const [
+                          ButtonSegment(value: 'diaria', label: Text('Por diária')),
+                          ButtonSegment(value: 'mensal', label: Text('Por mês')),
+                        ],
+                        selected: {_modalidade},
+                        showSelectedIcon: false,
+                        onSelectionChanged: (s) =>
+                            setState(() => _modalidade = s.first),
                       ),
-                      child: Row(
+                      const SizedBox(height: 16),
+                      _label(_modalidade == 'diaria' ? 'Preço por diária' : 'Preço por mês'),
+                      TextFormField(
+                        controller: _price,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        inputFormatters: [
+                          TextInputFormatter.withFunction(
+                            (oldValue, newValue) =>
+                                RegExp(r'^\d*([,.]\d{0,2})?$').hasMatch(newValue.text)
+                                ? newValue
+                                : oldValue,
+                          ),
+                        ],
+                        validator: _validatePrice,
+                        decoration: _decoration('Ex.: 350,00', prefixText: 'R\$ '),
+                      ),
+                      _section('CARACTERÍSTICAS'),
+                      Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Icon(
-                            Icons.location_on_outlined,
-                            color: _wine,
-                            size: 20,
-                          ),
-                          const SizedBox(width: 10),
                           Expanded(
-                            child: Text(
-                              widget.address.formattedAddress,
-                              style: const TextStyle(
-                                color: Color(0xFF1A1A1A),
-                                fontSize: 13,
-                                height: 1.4,
-                              ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                _label('Quartos'),
+                                TextFormField(
+                                  controller: _rooms,
+                                  keyboardType: TextInputType.number,
+                                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                                  validator: _validateCount,
+                                  decoration: _decoration('0'),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                _label('Banheiros'),
+                                TextFormField(
+                                  controller: _bathrooms,
+                                  keyboardType: TextInputType.number,
+                                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                                  validator: _validateCount,
+                                  decoration: _decoration('0'),
+                                ),
+                              ],
                             ),
                           ),
                         ],
                       ),
-                    ),
-                    const SizedBox(height: 24),
-                    const Text(
-                      'PREÇO DA ESTADIA',
-                      style: TextStyle(
-                        color: _wine,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w800,
+                      const SizedBox(height: 16),
+                      _label('Área em m² (opcional)'),
+                      TextFormField(
+                        controller: _area,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        inputFormatters: [
+                          TextInputFormatter.withFunction(
+                            (oldValue, newValue) =>
+                                RegExp(r'^\d*([,.]\d{0,2})?$').hasMatch(newValue.text)
+                                ? newValue
+                                : oldValue,
+                          ),
+                        ],
+                        decoration: _decoration('Ex.: 120'),
                       ),
-                    ),
-                    const SizedBox(height: 16),
-                    _buildField(
-                      label: 'Preço por noite',
-                      hint: 'Ex.: 350,00',
-                      controller: _priceController,
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: true,
-                      ),
-                      inputFormatters: [
-                        TextInputFormatter.withFunction((oldValue, newValue) {
-                          return RegExp(r'^\d*([,.]\d{0,2})?$')
-                                  .hasMatch(newValue.text)
-                              ? newValue
-                              : oldValue;
-                        }),
+                      if (_isEditing) ...[
+                        _section('FOTOS E LOCALIZAÇÃO'),
+                        _manageTile(
+                          Icons.photo_library_outlined,
+                          'Fotos do imóvel',
+                          '${_current?.fotos.length ?? 0} de 10 fotos',
+                          _openPhotos,
+                        ),
+                        _manageTile(
+                          Icons.location_on_outlined,
+                          'Localização',
+                          _current?.hasCoordinates == true
+                              ? 'Endereço e ponto no mapa'
+                              : 'Endereço (sem ponto no mapa)',
+                          _openLocation,
+                        ),
                       ],
-                      validator: _validatePrice,
-                      prefix: const Padding(
-                        padding: EdgeInsets.only(right: 8),
-                        child: Text(
-                          'R\$',
-                          style: TextStyle(
-                            color: Color(0xFF1A1A1A),
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
+                      _section('DISPONIBILIDADE'),
+                      _dropdown('Situação do imóvel', _status, _statuses, (v) => _status = v),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Só imóveis "Disponíveis" aparecem na busca e recebem reservas.',
+                        style: TextStyle(color: _muted, fontSize: 12, height: 1.4),
+                      ),
+                      const SizedBox(height: 28),
+                      SizedBox(
+                        height: 52,
+                        child: FilledButton(
+                          onPressed: _saving ? null : _save,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: _wine,
+                            shape: const StadiumBorder(),
                           ),
+                          child: _saving
+                              ? const SizedBox(
+                                  width: 22,
+                                  height: 22,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.5,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : Text(
+                                  _isEditing ? 'Salvar alterações' : 'Concluir cadastro',
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
                         ),
                       ),
-                      helperText: 'Valor de exemplo para demonstração; ainda não será publicado.',
-                    ),
-                    const SizedBox(height: 24),
-                    SizedBox(
-                      height: 52,
-                      child: FilledButton(
-                        onPressed: _continue,
-                        style: FilledButton.styleFrom(
-                          backgroundColor: _wine,
-                          shape: const StadiumBorder(),
-                        ),
-                        child: Text(
-                          _isEditing
-                              ? 'Salvar alterações'
-                              : 'Concluir cadastro',
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),

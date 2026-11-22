@@ -81,6 +81,10 @@ class AuthService {
       _storage = storage ?? const FlutterSecureStorage();
 
   static const _tokenKey = 'auth_access_token';
+
+  /// "true" quando a pessoa marcou "Lembrar-me" no login.
+  static const _rememberKey = 'auth_remember';
+
   final http.Client _client;
   final FlutterSecureStorage _storage;
 
@@ -116,7 +120,7 @@ class AuthService {
         'device_name': 'flutter',
       },
     );
-    return _saveAuthenticatedResponse(data);
+    return _saveAuthenticatedResponse(data, remember: remember);
   }
 
   Future<AuthUser> register({
@@ -125,6 +129,7 @@ class AuthService {
     required String phone,
     required String password,
     required String passwordConfirmation,
+    bool remember = false,
   }) async {
     final data = await _request(
       'POST',
@@ -135,10 +140,45 @@ class AuthService {
         'phone': phone.trim(),
         'password': password,
         'password_confirmation': passwordConfirmation,
+        'remember': remember,
         'device_name': 'flutter',
       },
     );
-    return _saveAuthenticatedResponse(data);
+    return _saveAuthenticatedResponse(data, remember: remember);
+  }
+
+  /// Reabre a sessão ao iniciar o app.
+  ///
+  /// - Sem "Lembrar-me": encerra a sessão guardada e devolve null.
+  /// - Com "Lembrar-me": confirma a sessão em /auth/me e devolve o usuário.
+  ///   Se o token venceu ou não há internet, lança [AuthException].
+  /// - Sem sessão guardada: devolve null.
+  Future<AuthUser?> restoreSession() async {
+    String? token;
+    try {
+      token = await _storage.read(key: _tokenKey);
+    } catch (_) {
+      return null;
+    }
+    if (token == null || token.isEmpty) return null;
+
+    final remember = await _storage.read(key: _rememberKey) == 'true';
+    if (!remember) {
+      await _endStoredSession();
+      return null;
+    }
+
+    return currentUser();
+  }
+
+  /// Revoga o token no servidor (se possível) e apaga a sessão local.
+  Future<void> _endStoredSession() async {
+    try {
+      await _request('POST', '/auth/logout', authenticated: true);
+    } catch (_) {
+      // Sem internet ou token já inválido: só apaga o que está no aparelho.
+    }
+    await clearSession();
   }
 
   Future<AuthUser> currentUser() async {
@@ -181,14 +221,14 @@ class AuthService {
   Future<void> logout() async {
     final token = await _storage.read(key: _tokenKey);
     if (token == _demoAccessToken) {
-      await _storage.delete(key: _tokenKey);
+      await clearSession();
       return;
     }
 
     try {
       await _request('POST', '/auth/logout', authenticated: true);
     } finally {
-      await _storage.delete(key: _tokenKey);
+      await clearSession();
     }
   }
 
@@ -266,10 +306,11 @@ class AuthService {
         'Enviamos um novo código para o seu e-mail.';
   }
 
-  /// Apaga apenas o token guardado neste aparelho (sem chamar a API).
+  /// Apaga a sessão guardada neste aparelho (sem chamar a API).
   Future<void> clearSession() async {
     try {
       await _storage.delete(key: _tokenKey);
+      await _storage.delete(key: _rememberKey);
     } catch (_) {
       // Sem keyring (ex.: desktop): a navegação para o login continua.
     }
@@ -279,13 +320,17 @@ class AuthService {
 
   void close() => _client.close();
 
-  Future<AuthUser> _saveAuthenticatedResponse(Map<String, dynamic> data) async {
+  Future<AuthUser> _saveAuthenticatedResponse(
+    Map<String, dynamic> data, {
+    required bool remember,
+  }) async {
     final token = data['access_token'];
     final user = data['user'];
     if (token is! String || user is! Map<String, dynamic>) {
       throw const AuthException('Resposta inválida do servidor.');
     }
     await _storage.write(key: _tokenKey, value: token);
+    await _storage.write(key: _rememberKey, value: remember ? 'true' : 'false');
     return AuthUser.fromJson(user);
   }
 
