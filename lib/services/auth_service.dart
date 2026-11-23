@@ -8,8 +8,8 @@ import 'package:http/http.dart' as http;
 final apiBaseUrl = const String.fromEnvironment('API_BASE_URL').isNotEmpty
     ? const String.fromEnvironment('API_BASE_URL')
     : defaultTargetPlatform == TargetPlatform.android
-    ? 'http://10.0.2.2:8000/api'
-    : 'http://127.0.0.1:8000/api';
+    ? 'http://10.0.2.2/api'
+    : 'http://localhost/api';
 
 class AuthUser {
   const AuthUser({
